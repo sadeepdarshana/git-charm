@@ -14,6 +14,7 @@ import { RepositoryOverview } from './components/RepositoryOverview';
 import { getVsCodeApi } from '../shared/vscodeApi';
 import { Codicon } from '../shared/Codicon';
 import { ScrollArea } from '../shared/ScrollArea';
+import { useElementWidth } from '../shared/useElementWidth';
 import type { CommitToHostMsg, HostToCommitMsg, ShelveEntry, StashEntry, UnpushedCommit, WorktreeEntry } from '../shared/msgTypes';
 import type { FileStatus } from '../shared/types';
 import { CHANGELIST_DEFAULT_ID, CHANGELIST_UNVERSIONED_ID } from '../shared/types';
@@ -260,12 +261,22 @@ const CHANGELIST_HEADER_ITEMS_CUSTOM: ContextMenuEntry[] = [
 
 type TabId = 'changes' | 'shelf' | 'stash' | 'push' | 'worktree';
 
+/** Width of the icon toolbar left of the commit bar (6 × 28px buttons + gaps + padding). */
+const PANEL_CONTROLS_WIDTH = 190;
+/** Below this, the commit bar wraps onto its own row (keeps Commit & Push labelled alongside the icons). */
+const COMMIT_BAR_WRAP_WIDTH = PANEL_CONTROLS_WIDTH + 440;
+/** Below this, the repository list moves under the file list instead of beside it. */
+const REPOS_SIDE_BY_SIDE_MIN_WIDTH = 560;
+
 function App() {
   const store = useCommitStore();
   const pendingRef = useRef<Map<string, (msg: HostToCommitMsg) => void>>(new Map());
 
   // ── Tab ───────────────────────────────────────────────────────────────────
   const [activeTab, setActiveTab] = useState<TabId>('changes');
+  const [tabBarRef, tabBarWidth] = useElementWidth<HTMLDivElement>();
+  const [changesSplitRef, changesSplitWidth] = useElementWidth<HTMLDivElement>();
+  const reposStacked = changesSplitWidth > 0 && changesSplitWidth < REPOS_SIDE_BY_SIDE_MIN_WIDTH;
 
   // ── Shelve state ──────────────────────────────────────────────────────────
   const [shelveMap, setShelveMap]       = useState<Record<string, ShelveEntry[]>>({});
@@ -1329,8 +1340,15 @@ function App() {
             : store.getSelectedFilesForRepo(repo.repoId),
         })).filter(target => target.paths.length > 0);
         const canChangeSelectedFiles = headerActionTargets.length > 0 && !store.loading && !isAmending;
+        // Narrow panels (e.g. docked in a side bar): wrap the commit bar onto its own row,
+        // then drop button labels — secondary buttons first, Commit & Push last.
+        const commitBarWrapped = tabBarWidth > 0 && tabBarWidth < COMMIT_BAR_WRAP_WIDTH;
+        const commitBarWidth = commitBarWrapped ? tabBarWidth : tabBarWidth - PANEL_CONTROLS_WIDTH;
+        const amendExtra = amendTarget ? 70 : 0;
+        const showSecondaryLabels = tabBarWidth === 0 || commitBarWidth >= 580 + amendExtra;
+        const showPrimaryLabel = tabBarWidth === 0 || commitBarWidth >= 440 + amendExtra;
         return (
-          <div style={css.tabBar}>
+          <div ref={tabBarRef} style={{ ...css.tabBar, flexWrap: commitBarWrapped ? 'wrap' : 'nowrap' }}>
             <PanelControls tab={activeTab} mode={store.viewMode}
               onTab={tab => {
                 setActiveTab(tab);
@@ -1351,7 +1369,7 @@ function App() {
               onMode={mode => { store.setViewMode(mode); send({ type: 'COMMIT_SET_FILE_VIEW_MODE', mode }); }}
             />
             {activeTab === 'changes' && (
-              <div style={css.compactCommitBar}>
+              <div style={commitBarWrapped ? { ...css.compactCommitBar, ...css.compactCommitBarWrapped } : css.compactCommitBar}>
                 {amendTarget && (
                   <label style={css.compactAmend} title="Modify the last unpushed commit">
                     <input
@@ -1364,10 +1382,10 @@ function App() {
                         if (next) send({ type: 'COMMIT_GET_LAST_COMMIT_MESSAGE', requestId: generateId(), repoId: amendTarget.repoId } satisfies CommitToHostMsg);
                       }}
                     />
-                    <span>Amend</span>
+                    {showSecondaryLabels && <span>Amend</span>}
                   </label>
                 )}
-                <div style={css.compactMessageWrap}>
+                <div style={commitBarWrapped ? { ...css.compactMessageWrap, maxWidth: 'none', minWidth: '80px' } : css.compactMessageWrap}>
                   <input
                     style={css.compactMessageInput}
                     value={store.commitMessage}
@@ -1398,6 +1416,7 @@ function App() {
                 <button
                   style={css.compactSecondaryButton(canChangeSelectedFiles)}
                   disabled={!canChangeSelectedFiles}
+                  aria-label="Rollback"
                   title={isAmending ? 'Not available while amending' : 'Rollback selected changes'}
                   onClick={() => {
                     const files = headerActionTargets.flatMap(target =>
@@ -1409,11 +1428,12 @@ function App() {
                   }}
                 >
                   <Codicon name="discard" />
-                  <span>Rollback</span>
+                  {showSecondaryLabels ? <span>Rollback</span> : null}
                 </button>
                 <button
                   style={css.compactSecondaryButton(canChangeSelectedFiles)}
                   disabled={!canChangeSelectedFiles}
+                  aria-label="Stash"
                   title={isAmending ? 'Not available while amending' : 'Stash selected changes (blank message uses &quot;update&quot;)'}
                   onClick={() => {
                     const message = store.commitMessage.trim() || 'update';
@@ -1423,25 +1443,27 @@ function App() {
                   }}
                 >
                   <Codicon name="git-stash" />
-                  <span>Stash</span>
+                  {showSecondaryLabels ? <span>Stash</span> : null}
                 </button>
                 <button
                   style={css.compactSecondaryButton(canCommitFromHeader)}
                   disabled={!canCommitFromHeader}
+                  aria-label="Commit"
                   title="Commit selected changes (blank message uses &quot;update&quot;)"
                   onClick={() => doCommit(false)}
                 >
                   <Codicon name="check" />
-                  <span>Commit</span>
+                  {showSecondaryLabels ? <span>Commit</span> : null}
                 </button>
                 <button
                   style={css.compactPrimaryButton(canCommitFromHeader)}
                   disabled={!canCommitFromHeader}
+                  aria-label="Commit and Push"
                   title="Commit selected changes and push (blank message uses &quot;update&quot;)"
                   onClick={() => doCommit(true)}
                 >
                   <Codicon name="cloud-upload" />
-                  <span>Commit &amp; Push</span>
+                  {showPrimaryLabel ? <span>Commit &amp; Push</span> : null}
                 </button>
               </div>
             )}
@@ -1453,7 +1475,7 @@ function App() {
       <div style={css.main}>
 
         {activeTab === 'changes' && (
-          <div style={css.changesSplit}>
+          <div ref={changesSplitRef} style={{ ...css.changesSplit, flexDirection: reposStacked ? 'column' : 'row' }}>
             <div style={css.changesPrimaryPane}>
 
           {/* File list */}
@@ -1691,6 +1713,7 @@ function App() {
             <RepositoryOverview
               repos={repos}
               repoMetas={store.repoMetas}
+              layout={reposStacked ? 'stacked' : 'side'}
               onOpenLog={repoId => send({ type: 'COMMIT_VIEW_GIT_LOG', repoId })}
               onRepoAction={handleRepoContextMenuSelect}
             />
@@ -2192,6 +2215,10 @@ const css = {
     display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '5px',
     flex: '1 1 520px', minWidth: '360px', padding: '3px 6px', marginLeft: 'auto',
     borderLeft: '1px solid var(--vscode-panel-border)',
+  } as React.CSSProperties,
+  compactCommitBarWrapped: {
+    flex: '1 1 100%', minWidth: 0, marginLeft: 0, borderLeft: 'none',
+    borderTop: '1px solid var(--vscode-panel-border)',
   } as React.CSSProperties,
   compactAmend: {
     display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0,
